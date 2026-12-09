@@ -1,10 +1,7 @@
+
 services:
   - type: web
     name: snowcut-ski-clipper
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /health
-    disk:
-      name: snowcut-data
-      mountPath: /var/data
-      sizeGB: 5
