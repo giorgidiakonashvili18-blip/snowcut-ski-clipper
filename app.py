@@ -312,6 +312,16 @@ def too_large(error):
     return redirect(url_for("home"))
 
 
+@app.get("/preview/<path:filename>")
+def preview_clip(filename):
+    return send_from_directory(
+        OUTPUT_DIR,
+        filename,
+        mimetype="video/mp4",
+        as_attachment=False,
+        conditional=True
+    )
+
 if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
