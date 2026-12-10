@@ -7,4 +7,4 @@ COPY . .
 ENV PORT=10000
 ENV DATA_DIR=/var/data/ski-clipper
 ENV LOGO_PATH=/var/data/logo.png
-CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT} --timeout 900 --workers 1 app:app"]
+CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT} --timeout 900 --workers 1 --worker-class gthread --threads 4 app:app"]
