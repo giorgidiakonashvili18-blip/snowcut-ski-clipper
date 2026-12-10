@@ -1,14 +1,99 @@
-YOUR HIGHLIGHTS
 
-Ready.
-კლიპები მზადაა.
-გადმოწერე MP4 ფაილები და გააზიარე.
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your Highlights | SnowCut</title>
+  <link rel="stylesheet"
+        href="{{ url_for('static', filename='style.css') }}">
+  <style>
+    .video-card {
+      background: #0c121a;
+      border: 1px solid #26313d;
+      border-radius: 14px;
+      padding: 20px;
+      margin: 18px 0;
+    }
+    .video-card video {
+      width: 100%;
+      max-height: 430px;
+      border-radius: 10px;
+      background: #000;
+    }
+    .clip-heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .download-btn {
+      display: block;
+      text-align: center;
+      background: #b9e7ff;
+      color: #071019;
+      text-decoration: none;
+      padding: 15px;
+      margin-top: 15px;
+      border-radius: 10px;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
 
-{% for clip in clips %}
-{{ loop.index }}. Highlight
-{{ clip }}
+    <header>
+      <div class="mark">SC</div>
+      <div>
+        <p class="eyebrow">SKI VIDEO EDITOR</p>
+        <h1>SnowCut<span>.</span></h1>
+      </div>
+    </header>
 
-Download ↓
-{% endfor %}
-ახალი ვიდეოს დამუშავება
-SNOWCUT · BUILT FOR THE MOUNTAINS
+    <section class="intro">
+      <p class="tag">YOUR HIGHLIGHTS</p>
+      <h2>Your clips<br><em>are ready.</em></h2>
+      <p class="muted">
+        შენი ვიდეო წარმატებით დამუშავდა.
+        ნახე შედეგი და გადმოწერე MP4 ფორმატში.
+      </p>
+    </section>
+
+    <section class="panel">
+      {% for clip in clips %}
+      <div class="video-card">
+
+        <div class="clip-heading">
+          <h3>Highlight {{ loop.index }}</h3>
+          <span class="tag">MP4</span>
+        </div>
+
+        <video controls playsinline preload="metadata">
+          <source
+            src="{{ url_for('preview_clip', filename=clip) }}"
+            type="video/mp4">
+          Your browser does not support video.
+        </video>
+
+        <a class="download-btn"
+           href="{{ url_for('download_clip', filename=clip) }}">
+          ↓ Download Highlight {{ loop.index }}
+        </a>
+
+      </div>
+      {% endfor %}
+    </section>
+
+    <a class="primary link-button" href="/">
+      + ახალი ვიდეოს დამუშავება
+    </a>
+
+    <footer>
+      SNOWCUT · BUILT FOR THE MOUNTAINS
+    </footer>
+
+  </main>
+</body>
+</html>
