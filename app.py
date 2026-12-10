@@ -1,3 +1,4 @@
+
 import os
 import uuid
 import subprocess
@@ -20,22 +21,27 @@ LOGO_PATH = Path(os.environ.get("LOGO_PATH", str(DATA_DIR / "logo.png")))
 for folder in (UPLOAD_DIR, OUTPUT_DIR, LOGO_PATH.parent):
     folder.mkdir(parents=True, exist_ok=True)
 
+processing_lock = threading.Lock()
+
 ALLOWED_VIDEO = {".mp4", ".mov", ".m4v", ".avi"}
 ALLOWED_LOGO = {".png", ".jpg", ".jpeg", ".webp"}
-
-processing_lock = threading.Lock()
 
 
 def run_ffmpeg(args):
     result = subprocess.run(
-        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-         "-filter_threads", "1", "-filter_complex_threads", "1"] + args,
+        [
+            "ffmpeg", "-y", "-hide_banner",
+            "-loglevel", "error",
+            "-filter_threads", "1",
+            "-filter_complex_threads", "1"
+        ] + args,
         capture_output=True,
         text=True,
         timeout=600
     )
+
     if result.returncode != 0:
-        raise RuntimeError(result.stderr[-1000:] or "FFmpeg failed")
+        raise RuntimeError(result.stderr[-1500:])
 
 
 def duration_seconds(path):
@@ -46,41 +52,45 @@ def duration_seconds(path):
         str(path)
     ], text=True, timeout=30)
 
-    return float(result.strip())
+    duration = float(result.strip())
+
+    if not np.isfinite(duration) or duration <= 0:
+        raise ValueError("ვიდეოს წაკითხვა ვერ მოხერხდა.")
+
+    return duration
 
 
-def find_highlights(video_path, clip_len, count):
-    total = duration_seconds(video_path)
+def find_highlights(path, length, count):
+    total = duration_seconds(path)
 
-    if total <= clip_len:
+    if total <= length:
         return [0.0]
-
-    width, height = 160, 90
-    frame_size = width * height
 
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-threads", "1", "-i", str(video_path),
+        "-threads", "1",
+        "-i", str(path),
         "-filter_threads", "1",
-        "-vf", "fps=2,scale=160:90,format=gray",
-        "-an", "-sn", "-threads", "1",
+        "-vf", "fps=2,scale=128:72,format=gray",
+        "-an", "-sn",
+        "-threads", "1",
         "-f", "rawvideo", "pipe:1"
     ]
 
     scores = []
     previous = None
-    index = 0
 
     with subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL
     ) as process:
+
         try:
             while True:
-                raw = process.stdout.read(frame_size)
+                raw = process.stdout.read(128 * 72)
 
-                if len(raw) != frame_size:
+                if len(raw) != 128 * 72:
                     break
 
                 frame = np.frombuffer(
@@ -89,39 +99,39 @@ def find_highlights(video_path, clip_len, count):
 
                 if previous is not None:
                     diff = np.abs(frame - previous)
-                    score = float(np.maximum(diff - 8, 0).mean())
-                    scores.append((index / 2, score))
+                    scores.append(
+                        float(np.maximum(diff - 8, 0).mean())
+                    )
 
                 previous = frame
-                index += 1
+
+            if process.wait() != 0:
+                raise RuntimeError("ვიდეოს ანალიზი ვერ მოხერხდა.")
+
         finally:
-            process.stdout.close()
             if process.poll() is None:
-                process.terminate()
-            process.wait()
+                process.kill()
+                process.wait()
 
     if not scores:
         return [0.0]
 
-    ranked = []
+    window = min(len(scores), max(1, int(length * 2)))
 
-    for start in np.arange(0, total - clip_len + 0.001, 0.5):
-        values = [
-            score for t, score in scores
-            if start <= t < start + clip_len
-        ]
+    averages = np.convolve(
+        scores,
+        np.ones(window) / window,
+        mode="valid"
+    )
 
-        ranked.append((
-            float(np.mean(values)) if values else 0,
-            float(start)
-        ))
-
-    ranked.sort(reverse=True)
+    ranked = np.argsort(averages)[::-1]
     chosen = []
 
-    for _, start in ranked:
+    for index in ranked:
+        start = min(float(index) / 2, total - length)
+
         if all(
-            abs(start - other) >= clip_len * 0.75
+            abs(start - other) >= length * 0.75
             for other in chosen
         ):
             chosen.append(start)
@@ -132,36 +142,47 @@ def find_highlights(video_path, clip_len, count):
     return sorted(chosen or [0.0])
 
 
-def make_clip(video_path, start, length, output_path):
+def make_clip(path, start, length, output):
+
     args = [
         "-ss", str(start),
         "-threads", "1",
-        "-i", str(video_path)
+        "-i", str(path)
     ]
 
     scale = (
-        "scale=w='min(1280,iw)':h='min(720,ih)'"
+        "scale=w='min(854,iw)':h='min(480,ih)'"
         ":force_original_aspect_ratio=decrease"
         ":force_divisible_by=2"
     )
 
     if LOGO_PATH.exists():
+
+        print("Adding logo:", LOGO_PATH, flush=True)
+
         args += [
             "-threads", "1",
             "-i", str(LOGO_PATH),
+
             "-filter_complex",
-            f"[0:v]{scale},fps=30[base];"
-            "[1:v]format=rgba[logo];"
-            "[logo][base]scale2ref=w=main_w*0.18:h=ow/mdar[l][b];"
-            "[b][l]overlay=W-w-16:16[v]",
+
+            f"[0:v]{scale},fps=25[base];"
+            "[1:v]scale=110:-1,format=rgba[logo];"
+            "[base][logo]overlay=W-w-12:12:"
+            "eof_action=repeat[v]",
+
             "-map", "[v]",
-            "-map", "0:a?"
+            "-map", "0:a:0?"
         ]
+
     else:
+
+        print("WARNING: Logo not found", flush=True)
+
         args += [
-            "-vf", scale + ",fps=30",
+            "-vf", scale + ",fps=25",
             "-map", "0:v:0",
-            "-map", "0:a?"
+            "-map", "0:a:0?"
         ]
 
     args += [
@@ -169,12 +190,12 @@ def make_clip(video_path, start, length, output_path):
         "-c:v", "libx264",
         "-threads", "1",
         "-preset", "ultrafast",
-        "-crf", "25",
+        "-crf", "23",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac",
         "-b:a", "96k",
         "-movflags", "+faststart",
-        str(output_path)
+        str(output)
     ]
 
     run_ffmpeg(args)
@@ -190,89 +211,117 @@ def home():
 
 @app.post("/logo")
 def upload_logo():
+
     file = request.files.get("logo")
 
     if not file or not file.filename:
-        flash("აირჩიე ლოგოს ფაილი.")
+        flash("აირჩიე ლოგო.")
         return redirect(url_for("home"))
 
     ext = Path(secure_filename(file.filename)).suffix.lower()
 
     if ext not in ALLOWED_LOGO:
-        flash("ლოგო უნდა იყოს PNG, JPG ან WEBP.")
+        flash("აირჩიე PNG, JPG ან WEBP.")
         return redirect(url_for("home"))
 
-    temp = LOGO_PATH.with_name(uuid.uuid4().hex + ext)
-    file.save(temp)
+    if not processing_lock.acquire(blocking=False):
+        flash("დაელოდე ვიდეოს დამუშავებას.")
+        return redirect(url_for("home"))
+
+    temp = LOGO_PATH.parent / (uuid.uuid4().hex + ext)
+    new_logo = LOGO_PATH.parent / (uuid.uuid4().hex + ".png")
 
     try:
+        file.save(temp)
+
         run_ffmpeg([
-            "-threads", "1", "-i", str(temp),
+            "-threads", "1",
+            "-i", str(temp),
             "-vf", "scale=512:512:force_original_aspect_ratio=decrease",
-            "-frames:v", "1", "-threads", "1",
-            "-c:v", "png", "-pix_fmt", "rgba",
-            str(LOGO_PATH)
+            "-frames:v", "1",
+            "-threads", "1",
+            "-c:v", "png",
+            "-pix_fmt", "rgba",
+            str(new_logo)
         ])
+
+        new_logo.replace(LOGO_PATH)
+
+        print("LOGO SAVED:", LOGO_PATH, flush=True)
         flash("ლოგო წარმატებით შეინახა.")
-    except Exception:
-        flash("ლოგოს დამუშავება ვერ მოხერხდა.")
+
+    except Exception as exc:
+        print("LOGO ERROR:", exc, flush=True)
+        flash("ლოგოს შეცდომა: " + str(exc))
+
     finally:
         temp.unlink(missing_ok=True)
+        new_logo.unlink(missing_ok=True)
+        processing_lock.release()
 
     return redirect(url_for("home"))
 
 
 @app.post("/create")
 def create():
+
     file = request.files.get("video")
 
     if not file or not file.filename:
-        flash("ჯერ აირჩიე ვიდეო.")
+        flash("აირჩიე ვიდეო.")
         return redirect(url_for("home"))
 
     ext = Path(secure_filename(file.filename)).suffix.lower()
 
     if ext not in ALLOWED_VIDEO:
-        flash("ვიდეო უნდა იყოს MP4, MOV, M4V ან AVI.")
+        flash("ვიდეოს ფორმატი არასწორია.")
         return redirect(url_for("home"))
 
     if not processing_lock.acquire(blocking=False):
-        flash("სხვა ვიდეო მუშავდება. ცოტა ხანში სცადე.")
+        flash("სხვა ვიდეო მუშავდება.")
         return redirect(url_for("home"))
 
-    video_path = None
+    path = None
 
     try:
-        clip_len = max(5, min(30, int(request.form.get("clip_len", 12))))
-        count = max(1, min(8, int(request.form.get("count", 3))))
+        length = max(5, min(30, int(
+            request.form.get("clip_len", 12)
+        )))
+
+        count = max(1, min(8, int(
+            request.form.get("count", 3)
+        )))
 
         job = uuid.uuid4().hex[:10]
-        video_path = UPLOAD_DIR / f"{job}{ext}"
-        file.save(video_path)
+        path = UPLOAD_DIR / (job + ext)
 
-        print("Video uploaded:", job, flush=True)
+        file.save(path)
 
-        total = duration_seconds(video_path)
-        clip_len = min(clip_len, total)
+        print("VIDEO UPLOADED:", job, flush=True)
+        print("LOGO EXISTS:", LOGO_PATH.exists(), flush=True)
 
-        starts = find_highlights(video_path, clip_len, count)
+        total = duration_seconds(path)
+        length = min(length, total)
+
+        starts = find_highlights(path, length, count)
         made = []
 
         for i, start in enumerate(starts, 1):
-            out_name = f"{job}_highlight_{i}.mp4"
 
-            print("Creating clip:", i, flush=True)
+            name = f"{job}_highlight_{i}.mp4"
+
+            print("CREATING CLIP:", i, start, flush=True)
 
             make_clip(
-                video_path,
+                path,
                 start,
-                clip_len,
-                OUTPUT_DIR / out_name
+                length,
+                OUTPUT_DIR / name
             )
 
-            made.append(out_name)
+            made.append(name)
 
-        print("Processing completed:", job, flush=True)
+        print("VIDEO READY:", job, flush=True)
 
         return render_template(
             "results.html",
@@ -281,13 +330,13 @@ def create():
         )
 
     except Exception as exc:
-        print("Processing error:", str(exc), flush=True)
-        flash("ვიდეოს დამუშავება ვერ მოხერხდა: " + str(exc))
+        print("VIDEO ERROR:", exc, flush=True)
+        flash("ვიდეოს შეცდომა: " + str(exc))
         return redirect(url_for("home"))
 
     finally:
-        if video_path is not None:
-            video_path.unlink(missing_ok=True)
+        if path is not None:
+            path.unlink(missing_ok=True)
 
         processing_lock.release()
 
@@ -301,6 +350,16 @@ def download_clip(filename):
     )
 
 
+@app.get("/preview/<path:filename>")
+def preview_clip(filename):
+    return send_from_directory(
+        OUTPUT_DIR,
+        filename,
+        mimetype="video/mp4",
+        conditional=True
+    )
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -308,19 +367,9 @@ def health():
 
 @app.errorhandler(413)
 def too_large(error):
-    flash("ვიდეოს ზომა 200 MB-ს არ უნდა აღემატებოდეს.")
+    flash("ვიდეო 200 MB-ზე დიდი არ უნდა იყოს.")
     return redirect(url_for("home"))
 
-
-@app.get("/preview/<path:filename>")
-def preview_clip(filename):
-    return send_from_directory(
-        OUTPUT_DIR,
-        filename,
-        mimetype="video/mp4",
-        as_attachment=False,
-        conditional=True
-    )
 
 if __name__ == "__main__":
     app.run(
